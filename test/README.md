@@ -1,94 +1,57 @@
 # Backend regression tests
 
-This directory organizes regression tests by functionality and serves as the starting point for future coverage. MIME and input-format edge cases belong in the relevant business module; shared file-type and extension rules have their own suite to avoid duplicate assertions.
-
-**Whenever test files, cases or helpers are added, removed, renamed or changed, update this README in the same PR.** Review the affected module descriptions, coverage, limits and execution instructions against the final behavior. This also applies to changes in helpers or CI checks. Review the code and overview together; unrelated wording changes do not replace checking their accuracy.
+The suite protects file operations, access controls and deployment behavior that users rely on. When changing a feature, extend its existing regression if it already exercises the affected path. Add a separate case when it can catch a different failure, such as losing a file after a partial deletion or serving an expired file from cache.
 
 ## Running the checks
 
-Use Node.js 22 and the repository's existing Mocha setup from the main repository root:
+From the repository root, use the latest Node.js 24 LTS patch release and the locked dependencies (`npm ci`).
 
-```sh
-npm ci
-npm test
-npm run test:server
-npx --no-install wrangler pages functions build functions --outdir data/ci-pages-build
-```
-
-`npm test` requires neither a running server nor cloud credentials. Tests use isolated in-memory databases and storage doubles. They do not read or write application data in `data/` or contact real storage services.
-
-Run a single module or filter by a test name:
-
-```sh
-npm test -- test/upload.test.js
-npm test -- test/read.test.js
-npm test -- test/delete.test.js
-npm test -- test/update.test.js
-npm test -- test/update.test.js --grep "rename"
-```
-
-The current Mocha entry point automatically loads `.js` test files directly inside `test/`. Files in `helpers/` are not standalone suites; `smoke/serverImports.mjs` runs separately through `npm run test:server`. When adding suites in subdirectories, update test discovery and confirm CI finds them.
-
-## Module overview
-
-| Module | Test file | Production entry points | Covered behavior |
-| --- | --- | --- | --- |
-| Upload | [upload.test.js](upload.test.js) | `functions/upload/` | Upload permissions and IP blocking; directory cleanup and original-name collision avoidance; R2/S3/WebDAV types and metadata; Telegram special formats and compression settings; R2/S3 multipart initialization, upload and completion; HuggingFace direct upload and commit |
-| Reading and querying | [read.test.js](read.test.js) | `functions/file/`, `api/manage/list.js`, `random/` | R2 GET/HEAD/Range and response types; invalid IDs and missing records; external redirects; administrator preview permissions and private caching; listing directory boundaries, pagination, recursion, counts, search and type filters; random-image `content=` compatibility |
-| Deletion | [delete.test.js](delete.test.js) | `api/manage/delete/` | R2 deletion and idempotency; single/batch/folder existence results and missing-record index cleanup; partial failures with file and index preservation on storage errors; actual S3 object keys; batch-ID normalization, deduplication and limits; index updates and cache invalidation |
-| Duplicate scan | [dedupScan.test.js](dedupScan.test.js) | `api/manage/dedup/scan` | Node capability probe; read-only content grouping and earliest valid timestamp selection; corrupt/missing index and record handling; duplicate index IDs; pending/concurrent index changes; partial reports; actual byte limits and stream cancellation; deadlines covering storage reads and hashing; release of late storage responses even when timers and the wall clock disagree |
-| Updates | [update.test.js](update.test.js) | `api/manage/metadata/`, `rename/`, `move/` | Editable metadata fields, preservation of existing data and removal of historical credentials; R2 rename and moves between folders or to root; collisions and invalid requests; source preservation on copy failure; legacy Telegram limitations; real index consistency after updates |
-| Authentication and sessions | [auth.test.js](auth.test.js) | `utils/auth/`, `api/manage/_middleware.js` | Old/new password formats, administrator/user separation and unconfigured authentication; token permissions and expiry; authCode sources and precedence; session validity, cookies, TTL and logout; management permission mapping, preflight and caching policies |
-| Image processing | [imageProcessing.test.js](imageProcessing.test.js) | `functions/file/imageTransform.js` | Parameter validation, processor format support, historical generic types, original-image fallback, input formats and output headers |
-| AI tags | [ai.test.js](ai.test.js) | `api/manage/ai/tags.js` | Original formats, preview-type normalization, signatures and size limits; AI invocation only for valid input |
-| Shared file-type rules | [fileTypes.test.js](fileTypes.test.js) | `utils/mimeTypes.js` | MIME normalization, case-sensitive parameters, explicit-type precedence, extension inference, unknown/ambiguous extensions and random-image keywords versus strict classification |
-| Deployment runtime | [runtime.test.js](runtime.test.js) | `_middleware.js`, `api/userConfig.js` | Pages default and Node/Worker adapter markers; configured environment values cannot override the platform; frontend runtime field |
-| Server imports | [smoke/serverImports.mjs](smoke/serverImports.mjs) | Main routes above and `functions/dav/` | Unmodified route imports and handler exports through the production loader |
-
-Business paths in the table are relative to `functions/`, except those already starting with `functions/`. Extend the relevant suite when changing one feature. A substantial independent feature can have its own module; add its entry points, scope and boundaries here instead of accumulating unrelated behavior in one file.
-
-### Current coverage limits
-
-- Upload tests cover the channel behavior listed above, not every channel's rate limits, retries, interruption recovery or automatic failover.
-- File-content tests primarily cover R2. Listing tests use the real index and management API, but do not fully cover index rebuilding, corruption recovery, all tag filters or every database adapter.
-- Deletion tests exercise single-file, batch and nested-folder handlers with real index operations. Folder listings and storage responses are mocked; the suite does not exercise recursive listing over HTTP or every remote channel's failure semantics.
-- Updates cover metadata and individual R2 renames/moves, not recursive directory moves, migrations across all channels or recovery from every intermediate failure.
-- Image processing, AI and random-image tests cover the behavior listed above. Extend their suites when those features change.
-- Storage requests, cache invalidation and AI calls use doubles. There are no live cloud end-to-end tests, complete Docker image startup checks, browser UI tests or production Cloudflare deployment checks.
-
-Keep gaps explicit here until the corresponding tests exist. Passing CI does not establish that every basic capability has been verified.
-
-## Helpers and isolation boundaries
-
-| Helper | Purpose and limits |
+| Command | What it checks |
 | --- | --- |
-| [helpers/loadFunction.js](helpers/loadFunction.js) | Replaces named imports in source modules to inject storage, configuration and other dependencies while executing real handlers. MIME imports use the real shared utility. Recheck substitution when production imports change |
-| `memoryDatabase()` | Isolated records and metadata per test; metadata reads return copies and listings sort by key. It implements only the interfaces needed by tests and does not verify KV/D1/SQLite pagination, TTL or consistency semantics |
-| [helpers/context.js](helpers/context.js) | Builds requests, route parameters and environments, and collects `waitUntil` tasks. Await those tasks before asserting background results; queuing work does not establish successful completion |
-| [helpers/files.js](helpers/files.js) | Creates PNG header/dimension samples for header inspection. These samples are not complete, decodable images |
-| [helpers/management.js](helpers/management.js) | Shared deletion/update environment with the real index, metadata cleanup and management view; in-memory R2 objects, channel configuration and cache doubles. `readFiles()` awaits background tasks and queries the real index to verify final results |
+| `npm test` | Backend routes and shared rules, database adapters, and Worker deployment configuration |
+| `npm run test:edgeone` | Build the EdgeOne cloud functions and exercise routes, D1 over HTTP, upload limits, file access, and maintenance in isolation |
+| `npm run test:server` | Production module imports, the generated Worker entry, and requests to the Node server over loopback HTTP |
+| `npm run test:registry` | Build identity, contents of the frontend npm package, and publication decisions |
+| `CF_PAGES=1 node deploy/profiles/postinstall.mjs` followed by `npx --no-install wrangler pages functions build functions --outdir data/ci-pages-build` | Verify that Pages Functions bundle without separate SQL modules |
 
-Authentication tests use the real authentication core, password checks, sessions and token validation, with configuration and database access replaced. Upload/read route tests may replace authentication dependencies to exercise their own entry branches; `auth.test.js` protects the complete authentication boundary.
+For one module, run `npx --no-install mocha test/delete.test.js`. Use `--grep` to select a particular behavior. The main regression workflow also packs and verifies the frontend archive in a separate job without publishing it.
 
-Isolated loading cannot detect every module-resolution issue. CI therefore also imports routes through the production server loader and builds Pages Functions. When testing a new route, add its real entry point to `smoke/serverImports.mjs` as appropriate and retain both checks.
+## What the suite covers
 
-## Extending and maintaining the suite
+[Restore tests](restore.test.js) check that a normal 100-file page uses one D1 write statement and that replaying identical files writes no rows. They cover chunk manifests, metadata cleanup, directory and IP counts, settings with and without the legacy prefix, large values, partial failures, quota limits and KV expiry markers.
 
-1. Choose a module by behavior and specify the expected result. Each case should protect a clear behavior; parameterize related boundaries and use separate files for substantial independent features.
-2. Prefer real business code. Inject doubles at configuration, database, storage, cache and AI boundaries rather than replacing the core logic being tested.
-3. Assert observable results, including status codes, headers, response data, persisted records, file content and indexes. For deletion/update failures, also verify that original and unrelated data are preserved.
-4. Where practical, include a regression that fails before the fix and passes afterward. Retain assertions for previously correct behavior; avoid testing only the new branch or reproducing implementation logic in assertions.
-5. Create independent state and restore modified globals. Do not use real credentials, production data, arbitrary fixed delays or external network dependencies. Clean up timer tasks so they cannot hold the process open.
-6. **Update this README in the same PR**: module overview, coverage limits and affected helper descriptions. Changes to entry points, dependencies or execution also require updated commands and CI configuration.
-7. Run the affected module, then `npm test` and `npm run test:server`. Also build Pages Functions when changing shared production modules, imports or build behavior. Report actual results and unverified environments in the PR.
+[Discord API tests](discordAPI.test.js) verify upload and message reads use the redirect mode supported by Cloudflare Workers, reject redirects at the API response check, and keep configured proxy routing intact.
 
-## CI
+[File summary tests](fileSummaries.test.js) compare incremental statistics with a rebuild, check rollback on libSQL, and measure D1 reads and writes through Miniflare. The overview must retain global totals without reading activity outside the selected dates. Upload IP rankings must stay accurate during backfill, renames and deletions.
 
-The main repository's `.github/workflows/regression.yml` runs on PRs targeting `dev` or `main`, pushes to those branches and manual dispatches. It:
+The directory access tests cover upgrades from `2.8.3-1`, moderation, moves and deletion. Miniflare checks read budgets for rare and clustered blocked files in folder and recursive listings, plus write budgets for ordinary and blocked uploads. [Native file queries](nativeFileQuery.test.js) compare folder ordering, pagination and counts with KV before and after summary initialization.
 
-1. Installs dependencies from the lockfile.
-2. Runs `npm test`.
-3. Runs `npm run test:server`.
-4. Builds Pages Functions.
+The SQL migration and Worker tests verify that each database version groups its schema changes and data tasks. System Status must report the installed version through backfill, retries and completion. Status polling must reuse the existing schema check and leave each task's checkpoint version intact.
 
-The runner reports test counts; this document maintains functional scope rather than a fixed numeric pass criterion. CI supports code review. Changes that need real channel or deployment validation should describe that verification in the PR.
+[Blocking migration tests](blockingMigrations.test.js) check that business requests pause while administrators can still sign in, check progress, and retry. [SQL migration tests](migrations.test.js) cover binding selection, concurrent workers, stale leases, quota errors, and manual retries. [KV migration tests](kvMigrations.test.js) cover cursor recovery, task ordering, write limits, and backup isolation. See the [migration guide](../database/README.md) when adding an upgrade.
+
+| Module | Regressions to protect |
+| --- | --- |
+| [Authentication and sessions](auth.test.js), [resource proxy](fetchRes.test.js) | Administrator and user permissions, token scopes for file queries and index maintenance, token expiry, login compatibility, session isolation and unavailable authentication storage. Refuse internal proxy targets and redirects while allowing public targets |
+| [Upload](upload.test.js), [format restrictions](uploadFormat.test.js), [file types](fileTypes.test.js) | Allowed uploads reach storage with the right file identity and metadata. Rejected uploads do not write. Check response formats, MIME detection and upload filters. Private HF uploads must not retry storage after a database error, and unchanged moderation results must not trigger another write. Ordinary, multipart and direct uploads respect IP recording preferences and enforce IP blocks even when recording is off. |
+| [Read and list](read.test.js), [image processing](imageProcessing.test.js) | File contents and headers for GET, HEAD and Range, including S3 CDN fallback and partial, full or out-of-range responses. Directory and type filters, file counts during index updates, random-file queries, preview permissions, image conversion and fallback to the original |
+| [Move, rename and edit](update.test.js), [delete](delete.test.js) | Keep storage, metadata and index entries consistent. Folder operations include unindexed descendants, exclude sibling paths and report partial failures. Verify move conflicts, copy rollback, system record protection, Discord retries, separate database and channel rate limits, missing files on Hugging Face, S3 and WebDAV, and version checks for metadata-only deletion |
+| [Hugging Face repositories](huggingface.test.js) and [bucket downloads](read.test.js) | Check bucket creation, visibility for same-name buckets and datasets, confirmation before clearing history, file deletion retries and byte ranges across S3 redirects |
+| [File expiry](expiry.test.js) | Upload defaults and overrides, access after expiry, cache invalidation, administrative changes and cleanup on D1/SQLite and KV. Failed deletions remain retryable; stale markers must not delete renewed or replacement files |
+| [KV index](indexRebuild.test.js), [native queries](nativeFileQuery.test.js), [statistics](nativeFileStats.test.js) | Complete KV scans, stale listings during rebuilds and quota refreshes, publication conflicts, cleanup after failed writes, upload IP pagination in both time orders, filtered directory counts, quotas and trends across databases. Compare blocked files and status totals across KV, live SQL, and incremental summaries |
+| [Duplicate scan](dedupScan.test.js) | Group files by content and identify which copy to keep. Report incomplete results when file changes, storage or scan limits prevent a complete comparison |
+| [Image analysis](ai.test.js), [upload analysis](aiUpload.test.js) | Select the default or explicitly configured vision model, validate tags, descriptions and OCR across protocols, combine automatic requests for the same model and preserve successful uploads and existing metadata on failure or file replacement |
+| [WebDAV](webdav.test.js), [D1](database.test.js) | Browser clients can preflight, authenticate and check files. Moves respect overwrite rules and preserve the destination across pages. Directory operations report partial failures. Literal prefix listing and pagination must not omit or mix records. Check file queries, upload IPs, chunk storage and settings backups on Miniflare D1. Schema preparation rejects incompatible tables before writing. Routine updates preserve legacy data, and the explicit index migration keeps files and unrelated settings across repeated runs |
+| [Frontend asset CDN](assetCdn.test.js) | Verify builds before enabling, recover after upgrades, preserve the switch and provider across older clients' saves, check availability without blocking page settings, and serve original HTML when disabled or using `?local=1` |
+| [Deployment behavior](runtime.test.js), [Worker configuration](workerConfig.test.js) | Runtime capabilities, response headers, Wrangler bindings, secret handling and Cron updates. Check D1 creation, exact-name reuse, explicit IDs, compatible upgrades, failure handling and skipping D1 for KV deployments |
+| [EdgeOne](smoke/edgeone.mjs) | Validate project settings, sync and reuse production variables, check that builds exclude credentials, initialize an empty database and exercise cloud function routes, authentication, IP forwarding, upload limits, file access single-batch request migrations, and maintenance schedules. D1 HTTP calls use SQLite. The Makers API, libSQL endpoint and S3 storage are mocked. No live account is required. |
+| [Worker entry](smoke/workerEntry.mjs), [Node server](smoke/serverHeaders.mjs) | Check the handlers in the generated route table with the production loader, exercise Worker caching and scheduled cleanup, and check HTTP responses including authenticated WebDAV HEAD/GET and full homepage delivery (CDN on/off) on SQLite and local R2. Verify that SQLite startup removes legacy snapshots |
+| [Build identity](registry/build-info.test.mjs), [staging](registry/prepare-registry-package.test.mjs), [archive](registry/archive.test.mjs), [version checks](registry/check-registry-version.test.mjs), [assets tag](registry/assets-tag.test.mjs) | Package the intended frontend bytes, detect conflicting versions, and keep `assets` on the newest published build from `main` when releases finish out of order or registry metadata is delayed |
+
+## Fixtures and limits
+
+[Route loading](helpers/loadFunction.js) substitutes external dependencies while keeping runtime capabilities and binding selection intact. The [request context](helpers/context.js) collects background tasks. [Management fixtures](helpers/management.js) exercise the real index against in-memory objects, [database fixtures](helpers/database.js) apply the project schema to SQLite and run SQL for simulated D1 API requests, and [file fixtures](helpers/files.js) supply image header samples. Miniflare runs the D1 checks locally against the same schema.
+
+Tests use isolated data and do not need cloud credentials. Storage, DNS, cache and AI responses are simulated; these checks do not measure provider limits or validate a hosted deployment. Use actual entry points for behavior already covered by the smoke suite. Keep load experiments, source-text assertions and exact formatting snapshots out of the routine regressions unless the format itself is a supported interface.
+
+Update the relevant row and command here when changing coverage or test discovery.
